@@ -1,6 +1,7 @@
 # ncmpcpp-0.10.2 (2025-??-??)
 * Update lyrics fetchers.
 * Add support for hexadecimal HTML escape codes.
+* Fix compilation with `libc++` >= 22.
 
 # ncmpcpp-0.10.1 (2024-10-24)
 * Fix compilation with `libc++`.
