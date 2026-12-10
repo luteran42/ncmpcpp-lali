@@ -37,6 +37,7 @@ CURLcode Curl::perform(std::string &data, const std::string &URL, const std::str
 	CURLcode result;
 	CURL *c = curl_easy_init();
 	curl_easy_setopt(c, CURLOPT_URL, URL.c_str());
+	curl_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (compatible; ncmpcpp/" VERSION ")");
 	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_data);
 	curl_easy_setopt(c, CURLOPT_WRITEDATA, &data);
 	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, timeout);
