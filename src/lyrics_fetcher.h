@@ -81,6 +81,7 @@ protected:
 struct GeniusFetcher : public GoogleLyricsFetcher
 {
 	virtual const char *name() const override { return "genius.com"; }
+	virtual Result fetch(const std::string &artist, const std::string &title, const MPD::Song &song) override;
 
 protected:
 	virtual const char *regex() const override { return "(?:lyricsData).*?>(.*?).(?:.{3}\\n?.children)"; }

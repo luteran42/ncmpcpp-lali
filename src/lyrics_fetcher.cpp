@@ -212,6 +212,31 @@ bool GoogleLyricsFetcher::isURLOk(const std::string &url)
 	return url.find(siteKeyword()) != std::string::npos;
 }
 
+LyricsFetcher::Result GeniusFetcher::fetch(const std::string &artist,
+                                           const std::string &title,
+                                           const MPD::Song &song)
+{
+	// Google's "I'm Feeling Lucky" search no longer returns the target URL in
+	// the response body, so use Genius' own search API to find the song page.
+	std::string search_url = "https://genius.com/api/search/song?q=";
+	search_url += Curl::escape(artist + " " + title);
+
+	std::string data;
+	CURLcode code = Curl::perform(data, search_url);
+	if (code == CURLE_OK)
+	{
+		auto urls = getContent("\"url\":\"(https://genius\\.com/[^\"]+-lyrics)\"", data);
+		if (!urls.empty())
+		{
+			URL = urls[0];
+			return LyricsFetcher::fetch("", "", song);
+		}
+	}
+
+	// Fall back to the old Google based lookup.
+	return GoogleLyricsFetcher::fetch(artist, title, song);
+}
+
 LyricsFetcher::Result DarkLyricsFetcher::fetch(const std::string &artist,
                                                const std::string &title,
                                                const MPD::Song &song)
