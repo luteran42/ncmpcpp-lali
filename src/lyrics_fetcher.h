@@ -45,6 +45,7 @@ protected:
 	virtual void postProcess(std::string &data) const;
 
 	Result process(std::string data);
+	Result makeResult(std::string lyrics);
 	std::vector<std::string> getContent(const char *regex, const std::string &data);
 	
 	static const char msgNotFound[];
@@ -69,6 +70,16 @@ protected:
 	virtual bool isURLOk(const std::string &url);
 	
 	std::string URL;
+};
+
+struct LrclibFetcher : public LyricsFetcher
+{
+	virtual const char *name() const override { return "lrclib.net"; }
+	virtual Result fetch(const std::string &artist, const std::string &title, const MPD::Song &song) override;
+
+protected:
+	virtual const char *urlTemplate() const override { return ""; }
+	virtual const char *regex() const override { return ""; }
 };
 
 struct JustSomeLyricsFetcher : public GoogleLyricsFetcher

@@ -156,6 +156,9 @@ bool configure(int argc, char **argv)
 		if (vm.count("test-lyrics-fetchers"))
 		{
 			std::vector<std::tuple<std::string, std::string, std::string>> fetcher_data = {
+				std::make_tuple("lrclib", "rihanna", "umbrella"),
+				std::make_tuple("lrclib", "adele", "hello"),
+				std::make_tuple("lrclib", "agalloch", "falling snow"),
 				std::make_tuple("genius", "rihanna", "umbrella"),
 				std::make_tuple("justsomelyrics", "rihanna", "umbrella"),
 				std::make_tuple("jahlyrics", "sean kingston", "dry your eyes"),

@@ -20,9 +20,11 @@
 
 #include "config.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <vector>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/replace.hpp>
@@ -147,6 +149,237 @@ std::string normalizeForComparison(const std::string &s)
 	return result;
 }
 
+void appendUtf8(std::string &out, unsigned int cp)
+{
+	if (cp <= 0x7F)
+		out += static_cast<char>(cp);
+	else if (cp <= 0x7FF)
+	{
+		out += static_cast<char>(0xC0 | (cp >> 6));
+		out += static_cast<char>(0x80 | (cp & 0x3F));
+	}
+	else if (cp <= 0xFFFF)
+	{
+		out += static_cast<char>(0xE0 | (cp >> 12));
+		out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+		out += static_cast<char>(0x80 | (cp & 0x3F));
+	}
+	else
+	{
+		out += static_cast<char>(0xF0 | (cp >> 18));
+		out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+		out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+		out += static_cast<char>(0x80 | (cp & 0x3F));
+	}
+}
+
+bool parseHex4(const std::string &s, size_t pos, unsigned int &value)
+{
+	if (pos + 4 > s.size())
+		return false;
+	value = 0;
+	for (size_t i = pos; i < pos + 4; ++i)
+	{
+		char c = s[i];
+		unsigned int digit;
+		if (c >= '0' && c <= '9')
+			digit = c - '0';
+		else if (c >= 'a' && c <= 'f')
+			digit = c - 'a' + 10;
+		else if (c >= 'A' && c <= 'F')
+			digit = c - 'A' + 10;
+		else
+			return false;
+		value = (value << 4) | digit;
+	}
+	return true;
+}
+
+// Minimal JSON string field extractor. The lyrics APIs return flat objects, so
+// pulling out a single key is enough and avoids adding a JSON dependency.
+std::optional<std::string> jsonStringField(const std::string &json,
+                                            const std::string &key)
+{
+	const std::string needle = "\"" + key + "\"";
+	size_t pos = json.find(needle);
+	if (pos == std::string::npos)
+		return std::nullopt;
+	pos = json.find(':', pos + needle.size());
+	if (pos == std::string::npos)
+		return std::nullopt;
+	pos = json.find_first_not_of(" \t\r\n", pos + 1);
+	if (pos == std::string::npos)
+		return std::nullopt;
+	if (json.compare(pos, 4, "null") == 0)
+		return std::nullopt;
+	if (json[pos] != '"')
+		return std::nullopt;
+
+	std::string result;
+	for (size_t i = pos + 1; i < json.size(); ++i)
+	{
+		char c = json[i];
+		if (c == '"')
+			return result;
+		if (c != '\\')
+		{
+			result += c;
+			continue;
+		}
+		if (++i >= json.size())
+			return std::nullopt;
+		switch (json[i])
+		{
+		case '"': result += '"'; break;
+		case '\\': result += '\\'; break;
+		case '/': result += '/'; break;
+		case 'b': result += '\b'; break;
+		case 'f': result += '\f'; break;
+		case 'n': result += '\n'; break;
+		case 'r': result += '\r'; break;
+		case 't': result += '\t'; break;
+		case 'u':
+		{
+			unsigned int cp;
+			if (!parseHex4(json, i + 1, cp))
+				return std::nullopt;
+			i += 4;
+			if (cp >= 0xD800 && cp <= 0xDBFF
+			    && i + 6 < json.size()
+			    && json[i + 1] == '\\' && json[i + 2] == 'u')
+			{
+				unsigned int low;
+				if (parseHex4(json, i + 3, low)
+				    && low >= 0xDC00 && low <= 0xDFFF)
+				{
+					cp = 0x10000 + ((cp - 0xD800) << 10)
+					     + (low - 0xDC00);
+					i += 6;
+				}
+			}
+			appendUtf8(result, cp);
+			break;
+		}
+		default:
+			result += json[i];
+		}
+	}
+	return std::nullopt;
+}
+
+// Splits a JSON array into its top level objects without needing a full parser.
+std::vector<std::string> jsonObjectArray(const std::string &json)
+{
+	std::vector<std::string> objects;
+	int depth = 0;
+	bool in_string = false;
+	bool escaped = false;
+	size_t start = std::string::npos;
+	for (size_t i = 0; i < json.size(); ++i)
+	{
+		char c = json[i];
+		if (in_string)
+		{
+			if (escaped)
+				escaped = false;
+			else if (c == '\\')
+				escaped = true;
+			else if (c == '"')
+				in_string = false;
+			continue;
+		}
+		if (c == '"')
+		{
+			in_string = true;
+			continue;
+		}
+		if (c == '{')
+		{
+			if (depth == 0)
+				start = i;
+			++depth;
+		}
+		else if (c == '}' && depth > 0)
+		{
+			--depth;
+			if (depth == 0 && start != std::string::npos)
+			{
+				objects.push_back(json.substr(start, i - start + 1));
+				start = std::string::npos;
+			}
+		}
+	}
+	return objects;
+}
+
+// Converts LRC ("[mm:ss.xx] line") into plain lyrics.
+std::string stripLrcTimestamps(std::string data)
+{
+	std::vector<std::string> lines;
+	boost::split(lines, data, boost::is_any_of("\r\n"));
+	for (auto &line : lines)
+	{
+		boost::trim(line);
+		if (line.empty())
+			continue;
+		if (line[0] == '[')
+		{
+			size_t close = line.find(']');
+			if (close != std::string::npos)
+			{
+				std::string tag = line.substr(1, close - 1);
+				// Drop metadata tags such as [ar:...] or [offset:...].
+				if (tag.find(':') != std::string::npos
+				    && !std::isdigit(static_cast<unsigned char>(tag[0])))
+				{
+					line.clear();
+					continue;
+				}
+			}
+		}
+		// Remove one or more leading timestamps.
+		while (!line.empty() && line[0] == '[')
+		{
+			size_t close = line.find(']');
+			if (close == std::string::npos)
+				break;
+			bool valid = true;
+			for (size_t i = 1; i < close; ++i)
+			{
+				char c = line[i];
+				if (!std::isdigit(static_cast<unsigned char>(c))
+				    && c != ':' && c != '.')
+				{
+					valid = false;
+					break;
+				}
+			}
+			if (!valid)
+				break;
+			line.erase(0, close + 1);
+			boost::trim_left(line);
+		}
+	}
+	return boost::algorithm::join(lines, "\n");
+}
+
+void normalizePlainLyrics(std::string &data)
+{
+	std::vector<std::string> lines;
+	boost::split(lines, data, boost::is_any_of("\r\n"));
+	for (auto &line : lines)
+		boost::trim(line);
+	auto last = std::unique(
+		lines.begin(),
+		lines.end(),
+		[](const std::string &a, const std::string &b) {
+			return a.empty() && b.empty();
+		});
+	lines.erase(last, lines.end());
+	data = boost::algorithm::join(lines, "\n");
+	boost::trim(data);
+}
+
 std::string unescapedText(const std::string &s)
 {
 	std::string result = unescapeHtmlUtf8(s);
@@ -227,6 +460,8 @@ std::istream &operator>>(std::istream &is, LyricsFetcher_ &fetcher)
 	is >> s;
 	if (s == "genius")
 		fetcher = std::make_unique<GeniusFetcher>();
+	else if (s == "lrclib")
+		fetcher = std::make_unique<LrclibFetcher>();
 	else if (s == "justsomelyrics")
 		fetcher = std::make_unique<JustSomeLyricsFetcher>();
 	else if (s == "jahlyrics")
@@ -312,6 +547,23 @@ LyricsFetcher::Result LyricsFetcher::process(std::string data)
 	return result;
 }
 
+LyricsFetcher::Result LyricsFetcher::makeResult(std::string lyrics)
+{
+	Result result;
+	result.first = false;
+
+	normalizePlainLyrics(lyrics);
+	if (lyrics.empty())
+	{
+		result.second = msgNotFound;
+		return result;
+	}
+
+	result.second = std::move(lyrics);
+	result.first = true;
+	return result;
+}
+
 std::vector<std::string> LyricsFetcher::getContent(const char *regex_,
                                                    const std::string &data)
 {
@@ -345,6 +597,69 @@ void LyricsFetcher::postProcess(std::string &data) const
 	lines.erase(last, lines.end());
 	data = boost::algorithm::join(lines, "\n");
 	boost::trim(data);
+}
+
+LyricsFetcher::Result LrclibFetcher::fetch(const std::string &artist,
+                                           const std::string &title,
+                                           const MPD::Song &)
+{
+	// LRCLIB offers an exact lookup endpoint and is a plain JSON API, so it is
+	// tried before any HTML scraping or search engine based fetcher.
+	std::string url = "https://lrclib.net/api/get?artist_name=";
+	url += Curl::escape(artist);
+	url += "&track_name=";
+	url += Curl::escape(title);
+
+	std::string data;
+	long http_code = 0;
+	CURLcode code = Curl::perform(data, url, "", true, 10, &http_code);
+	if (code == CURLE_OK && http_code >= 200 && http_code < 300)
+	{
+		auto plain = jsonStringField(data, "plainLyrics");
+		if (plain && !plain->empty())
+			return makeResult(std::move(*plain));
+		auto synced = jsonStringField(data, "syncedLyrics");
+		if (synced && !synced->empty())
+			return makeResult(stripLrcTimestamps(std::move(*synced)));
+	}
+
+	// Lookups miss when tags contain variants such as "feat.", so fall back to
+	// a search and require an exact normalized artist/title match.
+	std::string search_url = "https://lrclib.net/api/search?artist_name=";
+	search_url += Curl::escape(artist);
+	search_url += "&track_name=";
+	search_url += Curl::escape(title);
+
+	data.clear();
+	http_code = 0;
+	code = Curl::perform(data, search_url, "", true, 10, &http_code);
+	if (code == CURLE_OK && http_code >= 200 && http_code < 300)
+	{
+		const std::string target_artist = normalizeForComparison(artist);
+		const std::string target_title = normalizeForComparison(title);
+		for (const auto &object : jsonObjectArray(data))
+		{
+			auto artist_name = jsonStringField(object, "artistName");
+			auto track_name = jsonStringField(object, "trackName");
+			if (!artist_name || !track_name)
+				continue;
+			if (normalizeForComparison(*artist_name) != target_artist
+			    || normalizeForComparison(*track_name) != target_title)
+				continue;
+
+			auto plain = jsonStringField(object, "plainLyrics");
+			if (plain && !plain->empty())
+				return makeResult(std::move(*plain));
+			auto synced = jsonStringField(object, "syncedLyrics");
+			if (synced && !synced->empty())
+				return makeResult(stripLrcTimestamps(std::move(*synced)));
+		}
+	}
+
+	Result result;
+	result.first = false;
+	result.second = msgNotFound;
+	return result;
 }
 
 /**********************************************************************/
