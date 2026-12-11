@@ -43,7 +43,8 @@ protected:
 	
 	virtual bool notLyrics(const std::string &) const { return false; }
 	virtual void postProcess(std::string &data) const;
-	
+
+	Result process(std::string data);
 	std::vector<std::string> getContent(const char *regex, const std::string &data);
 	
 	static const char msgNotFound[];
@@ -106,6 +107,7 @@ protected:
 struct TekstowoFetcher : public GoogleLyricsFetcher
 {
 	virtual const char *name() const override { return "tekstowo.pl"; }
+	virtual Result fetch(const std::string &artist, const std::string &title, const MPD::Song &song) override;
 
 protected:
 	virtual const char *regex() const override { return "<div class=\"inner-text\">(.*?)</div>"; }
@@ -122,6 +124,8 @@ protected:
 struct AzLyricsFetcher : public GoogleLyricsFetcher
 {
 	virtual const char *name() const override { return "azlyrics.com"; }
+	virtual Result fetch(const std::string &artist, const std::string &title, const MPD::Song &song) override;
+
 protected:
 	virtual const char *regex() const override { return "(?s)<!-- Usage of azlyrics\\.com content.*?-->(.*?)</div>"; }
 };
