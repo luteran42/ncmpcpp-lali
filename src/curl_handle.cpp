@@ -24,29 +24,66 @@
 
 namespace
 {
+	// Avoid downloading absurdly large responses by accident. Lyrics pages are
+	// tiny, so 8 MiB is far more than enough.
+	const size_t max_response_size = 8 * 1024 * 1024;
+
+	struct WriteContext
+	{
+		std::string *data;
+		bool exceeded;
+	};
+
 	size_t write_data(char *buffer, size_t size, size_t nmemb, void *data)
 	{
+		WriteContext *ctx = static_cast<WriteContext *>(data);
 		size_t result = size*nmemb;
-		static_cast<std::string *>(data)->append(buffer, result);
+		if (ctx->data->size() + result > max_response_size)
+		{
+			ctx->exceeded = true;
+			return 0;
+		}
+		ctx->data->append(buffer, result);
 		return result;
 	}
 }
 
-CURLcode Curl::perform(std::string &data, const std::string &URL, const std::string &referer, bool follow_redirect, unsigned timeout)
+CURLcode Curl::perform(std::string &data, const std::string &URL, const std::string &referer, bool follow_redirect, unsigned timeout, long *http_code)
 {
 	CURLcode result;
 	CURL *c = curl_easy_init();
+	if (c == nullptr)
+		return CURLE_FAILED_INIT;
+
+	WriteContext ctx = { &data, false };
+
 	curl_easy_setopt(c, CURLOPT_URL, URL.c_str());
 	curl_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (compatible; ncmpcpp/" VERSION ")");
 	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_data);
-	curl_easy_setopt(c, CURLOPT_WRITEDATA, &data);
-	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, timeout);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
+	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, static_cast<long>(timeout));
+	// A connection that succeeds but then stalls would otherwise hang the
+	// background thread forever, so bound the whole transfer as well.
+	curl_easy_setopt(c, CURLOPT_TIMEOUT, static_cast<long>(timeout) * 3);
 	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1);
+	curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+	curl_easy_setopt(c, CURLOPT_MAXREDIRS, 10L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+	curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
+#endif
 	if (follow_redirect)
 		curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
 	if (!referer.empty())
 		curl_easy_setopt(c, CURLOPT_REFERER, referer.c_str());
 	result = curl_easy_perform(c);
+	if (ctx.exceeded && result == CURLE_WRITE_ERROR)
+		result = CURLE_FILESIZE_EXCEEDED;
+	if (http_code != nullptr)
+	{
+		long code = 0;
+		curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+		*http_code = code;
+	}
 	curl_easy_cleanup(c);
 	return result;
 }
